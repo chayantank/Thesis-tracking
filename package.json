@@ -1,15 +1,17 @@
 {
-  "name": "thesis",
-  "version": "1.0.0",
-  "description": "Thesis tracking system",
-  "main": "index.js",
+  "name": "thesis-tracking",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Tracks theses and other documents through submission, review and decision",
+  "type": "module",
+  "engines": { "node": ">=22.13" },
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "start": "node --disable-warning=ExperimentalWarning src/server.js",
+    "demo": "node --disable-warning=ExperimentalWarning src/server.js --demo",
+    "add-coordinator": "node --disable-warning=ExperimentalWarning src/add-coordinator.js",
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js"
   },
-  "author": "Aayush,aditya,chayan,mahak",
-  "license": "ISC",
   "dependencies": {
-    "express": "^4.18.1",
-    "mysql": "^2.18.1"
+    "express": "^5.1.0"
   }
 }
