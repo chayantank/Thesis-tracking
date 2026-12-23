@@ -193,7 +193,7 @@ export function openStore(path, now = Date.now) {
   }
 
   async function newUser({ email, name, role }) {
-    email = line(email, 200, 'The email address')
+    email = line(email, 200, 'The email address').toLowerCase()
     name = line(name, 100, 'The name')
     if (!/^[^\s@]+@[^\s@]+$/.test(email)) refuse(400, 'This is not an email address.')
     if (!['author', 'reviewer', 'coordinator'].includes(role)) refuse(400, 'Choose a role.')

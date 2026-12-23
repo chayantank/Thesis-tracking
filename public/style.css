@@ -136,7 +136,7 @@ code { font: 700 20px/1.4 ui-monospace, monospace; user-select: all; }
   .folders .title + span { grid-column: 1 / -1; }
 }
 @media (max-width: 560px) {
-  header { padding: 8px 0 24px; gap: 4px 16px; }
+  header { padding: 8px 0 24px; gap: 8px 16px; }
   nav { margin: 0; width: 100%; gap: 0 16px; }
   .who { width: 100%; }
   .who small { display: inline; margin-left: 8px; }

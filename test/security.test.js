@@ -127,3 +127,28 @@ test('odd addresses and methods get a plain answer', async t => {
   assert.equal((await w.cora.request('/', { method: 'DELETE' })).status, 405)
   assert.equal((await w.cora.get('/?q[]=1&q[]=2')).status, 200)
 })
+
+test('one upload at a time per person and four in all', async t => {
+  const w = await office(t)
+  const open = []
+  t.after(() => open.forEach(r => r.destroy()))
+  const hang = async c => {
+    const request = http.request(`${w.base}/documents`, { method: 'POST', headers: { cookie: c.cookie, 'content-type': 'multipart/form-data; boundary=x', 'content-length': 1000 } })
+    request.on('error', () => {})
+    request.write('--x\r\n')
+    open.push(request)
+    await new Promise(done => setTimeout(done, 100))
+  }
+  await hang(w.ada)
+  assert.equal((await w.ada.upload('/documents', { title: 'x' }, pdf('x'))).status, 429)
+  for (let i = 0; i < 3; i++) {
+    const made = await w.store.addPerson(1, { name: `a${i}`, email: `a${i}@test.example`, role: 'author' })
+    const c = client(w.base)
+    c.cookie = `thesis=${await w.store.changePassword(made.id, made.password, 'a long enough test password', 'setup')}`
+    await hang(c)
+  }
+  assert.equal((await w.ben.upload('/documents', { title: 'x' }, pdf('x'))).status, 503)
+  open.pop().destroy()
+  await new Promise(done => setTimeout(done, 200))
+  assert.equal((await w.ben.upload('/documents', { title: 'x' }, pdf('x'))).status, 303, 'a broken upload frees its place')
+})

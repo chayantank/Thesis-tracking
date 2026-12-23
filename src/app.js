@@ -105,12 +105,13 @@ export function createApp(store, { publicUrl, demo } = {}) {
   })
   app.get('/tag/:tag', (req, res) => res.redirect(`/documents/${store.byTag(req.person.id, req.params.tag)}`))
 
-  // Who may upload is decided before the file is read. One upload at a time per person keeps memory bounded.
+  // Who may upload is decided before the file is read. One upload at a time per person and four in all keep memory bounded.
   const uploading = new Set()
   const upload = [
     (req, res, next) => {
       store.mayUpload(req.person.id, req.params.id === undefined ? undefined : int(req.params.id))
       if (uploading.has(req.person.id)) throw new Refused(429, 'Another upload of yours is still running.')
+      if (uploading.size >= 4) throw new Refused(503, 'Several uploads are running. Try again in a minute.')
       uploading.add(req.person.id)
       res.on('close', () => uploading.delete(req.person.id))
       next()
@@ -200,7 +201,7 @@ export function createApp(store, { publicUrl, demo } = {}) {
     const message = error instanceof Refused ? error.message
       : status === 413 ? 'This is too large. A PDF may have up to 20 MB.'
       : status < 500 ? 'The request could not be read.' : 'Something went wrong on the server. Nothing was changed.'
-    if (status >= 500) console.error(error)
+    if (!(error instanceof Refused) && status >= 500) console.error(error)
     // The rest of a refused upload is not read.
     if (!req.complete) res.set('Connection', 'close')
     send(req, res, 'This did not work', pages.problem({ message }), status)
