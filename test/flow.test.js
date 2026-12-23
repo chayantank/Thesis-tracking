@@ -151,8 +151,11 @@ test('accounts: temporary password, own password, reset, closing', async t => {
 
   ok(await w.cora.post(`/people/${w.ids.ada}/active`, { active: 0 }))
   assert.equal((await w.ada.get('/')).headers.get('location'), '/sign-in')
+  const session = w.ada.cookie
   assert.equal((await w.ada.signIn('ada@test.example')).status, 401)
   ok(await w.cora.post(`/people/${w.ids.ada}/active`, { active: 1 }))
+  w.ada.cookie = session
+  assert.equal((await w.ada.get('/')).headers.get('location'), '/sign-in', 'reopening does not bring old sessions back')
   assert.equal((await w.ada.signIn('ada@test.example')).status, 303)
   assert.equal((await w.cora.post('/people/1/active', { active: 0 })).status, 409, 'nobody locks themselves out')
   assert.ok(!JSON.stringify(w.store.db.prepare('SELECT * FROM users').all()).includes(PASSWORD))

@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import net from 'node:net'
-import { office, client, pdf } from './helpers.js'
+import { office, client, pdf, PASSWORD } from './helpers.js'
 import { openStore } from '../src/store.js'
 
 function folder(t) {
@@ -124,4 +124,36 @@ test('the demo fills itself and its passwords are new at each start', async t =>
     store.close()
   }
   assert.equal(new Set(passwords).size, 10)
+})
+
+test('an account that is closed while a request runs gets nothing', async t => {
+  const w = await office(t)
+  const { ada, ben, rex, ria } = w.ids
+  await w.ada.upload('/documents', { title: 'One' }, pdf('1'))
+  w.store.assign(1, 1, rex)
+  const second = await w.store.addPerson(1, { name: 'Cy', email: 'cy@test.example', role: 'coordinator' })
+  await w.store.changePassword(second.id, second.password, PASSWORD, 'setup')
+
+  const signIn = w.store.signIn('ben@test.example', PASSWORD, 'x')
+  const change = w.store.changePassword(ria, PASSWORD, `${PASSWORD} 2`, 'x')
+  const create = w.store.addPerson(second.id, { name: 'New', email: 'new@test.example', role: 'coordinator' })
+  for (const id of [ben, ria, second.id]) w.store.setActive(1, id, false)
+  await Promise.all([assert.rejects(signIn, { status: 401 }), assert.rejects(change, { status: 409 }), assert.rejects(create, { status: 403 })])
+  assert.throws(() => w.store.assign(1, 1, ria), { status: 400 }, 'a closed account cannot be chosen as reviewer')
+  for (const id of [ada, rex]) w.store.setActive(1, id, false)
+  assert.throws(() => w.store.submit(ada, 'Two', { name: 'a.pdf', data: pdf('2') }), { status: 403 })
+  assert.throws(() => w.store.decide(rex, 1, 1, 'accept', ''), { status: 403 })
+  assert.throws(() => w.store.file(ada, 1, 1), { status: 403 })
+})
+
+test('a reviewer who is removed in the meantime can no longer decide', async t => {
+  const w = await office(t)
+  await w.ada.upload('/documents', { title: 'One' }, pdf('1'))
+  for (const name of ['rex', 'ria']) w.store.assign(1, 1, w.ids[name])
+  await w.rex.get('/documents/1')
+  w.store.unassign(1, 1, w.ids.rex)
+  const late = await w.rex.post('/documents/1/decision', { version: 1, verdict: 'accept' })
+  assert.equal(late.status, 404)
+  assert.doesNotMatch(late.page, /One/)
+  assert.equal(w.status(1), 'in_review')
 })

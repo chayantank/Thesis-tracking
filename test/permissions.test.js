@@ -93,3 +93,16 @@ test('pages show only the forms a person may use', async t => {
   assert.deepEqual(await forms(w.rex), ['comments', 'decision'])
   assert.deepEqual(await forms(w.cora), ['close', 'comments', 'due', 'reviewers', 'reviewers/remove', 'tag'])
 })
+
+test('lists and searches show only the documents a person may see', async t => {
+  const w = await ready(t)
+  await w.cora.post('/documents/1/tag', { tag: '55' })
+  for (const [name, sees] of Object.entries({ ada: true, rex: true, cora: true, ria: false, ben: false })) {
+    for (const path of ['/', '/?q=one', '/?q=ada']) {
+      const { page } = await w[name].get(path)
+      assert.equal(page.includes('/documents/1"'), sees, `${name} ${path}`)
+      assert.equal(page.includes('class="count"'), sees, `${name} ${path}`)
+    }
+  }
+  assert.equal((await w.ria.get('/tag/55')).page.replace(/value="[^"]*"/g, ''), (await w.ria.get('/tag/56')).page.replace(/value="[^"]*"/g, ''))
+})
