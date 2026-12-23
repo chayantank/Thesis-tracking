@@ -6,7 +6,10 @@ import * as pages from './pages.js'
 
 const asset = name => fileURLToPath(new URL(`../public/${name}`, import.meta.url))
 const LOCAL = ['localhost', '127.0.0.1']
-const same = (a, b) => typeof a === 'string' && a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b))
+const same = (a, b) => {
+  const [x, y] = [Buffer.from(String(a)), Buffer.from(b)]
+  return x.length === y.length && timingSafeEqual(x, y)
+}
 const int = value => /^\d{1,9}$/.test(value) ? Number(value) : -1
 
 // publicUrl: the https address when a proxy on this machine puts the site on a network.
@@ -27,7 +30,8 @@ export function createApp(store, { publicUrl, demo } = {}) {
       ...(secure && { 'Strict-Transport-Security': 'max-age=31536000' }),
     })
     // An unknown host name means that another site points its own name at this server.
-    if (!hosts.includes(req.hostname)) throw new Refused(421, 'This address does not belong to this server.')
+    // req.hostname would believe X-Forwarded-Host, which a proxy may pass on from the visitor.
+    if (!hosts.includes(req.headers.host?.replace(/:\d+$/, '').toLowerCase())) throw new Refused(421, 'This address does not belong to this server.')
     next()
   })
   for (const name of ['style.css', 'archivo.woff2']) {
@@ -54,6 +58,8 @@ export function createApp(store, { publicUrl, demo } = {}) {
     .send(pages.layout({ title, person: req.person, csrf: res.locals.csrf, query: req.query.q, demo }, body))
   const form = express.urlencoded({ extended: false, limit: '64kb', parameterLimit: 20 })
   const checkCsrf = (req, res, next) => {
+    // A slow upload can outlive its session.
+    if (!store.session(req.token)) throw new Refused(401, 'You are signed out. Sign in and try again.')
     if (!same(req.body?.csrf, csrfFor(req.token))) throw new Refused(403, 'This form is out of date. Reload the page and try again.')
     next()
   }
@@ -147,7 +153,7 @@ export function createApp(store, { publicUrl, demo } = {}) {
 
   const showDocument = (req, res, message, status) => {
     const doc = store.document(req.person.id, int(req.params.id))
-    send(req, res, doc.title, pages.document({ csrf: res.locals.csrf, person: req.person, doc, today: store.today(), message }), status)
+    send(req, res, doc.title, pages.document({ csrf: res.locals.csrf, person: req.person, doc, today: store.today(), message, typed: req.body }), status)
   }
   app.get('/documents/:id', (req, res) => showDocument(req, res))
   app.get('/documents/:id/files/:n', (req, res) => {

@@ -94,6 +94,20 @@ test('after a sudden stop in the middle of an upload everything confirmed is sti
   assert.equal(store.db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok')
 })
 
+test('a full disk refuses the change, keeps the old state and recovers', async t => {
+  const w = await office(t)
+  await w.ada.upload('/documents', { title: 'One' }, pdf('1'))
+  const { page_count } = w.store.db.prepare('PRAGMA page_count').get()
+  const large = Buffer.concat([pdf('2'), Buffer.alloc(400_000), pdf('2')])
+  t.mock.method(console, 'error', () => {})
+  w.store.db.exec(`PRAGMA max_page_count = ${page_count + 5}`)
+  assert.equal((await w.ada.upload('/documents/1/versions', { after: 1 }, large)).status, 500)
+  assert.equal(w.store.document(1, 1).version, 1)
+  assert.equal((await w.ada.get('/documents/1')).status, 200)
+  w.store.db.exec('PRAGMA max_page_count = 1000000')
+  assert.equal((await w.ada.upload('/documents/1/versions', { after: 1 }, large)).status, 303)
+})
+
 test('the demo accounts do not exist in a real database', async t => {
   const w = await office(t)
   assert.ok(!(await client(w.base).get('/sign-in')).page.includes('Look around'))

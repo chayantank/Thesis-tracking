@@ -2,6 +2,7 @@
 // again inside one transaction and checks what this person may do before it reads or writes.
 import { DatabaseSync } from 'node:sqlite'
 import { createHash, createHmac, randomBytes, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto'
+import { isIPv6 } from 'node:net'
 import { promisify } from 'node:util'
 
 const scrypt = promisify(scryptCallback)
@@ -49,10 +50,12 @@ CREATE INDEX IF NOT EXISTS events_doc ON events (doc, id);
 CREATE UNIQUE INDEX IF NOT EXISTS one_decision ON events (doc, n, who) WHERE kind IN ('accept', 'changes');
 CREATE TRIGGER IF NOT EXISTS events_no_update BEFORE UPDATE ON events BEGIN SELECT RAISE(ABORT, 'history is append-only'); END;
 CREATE TRIGGER IF NOT EXISTS events_no_delete BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT, 'history is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS versions_no_update BEFORE UPDATE ON versions BEGIN SELECT RAISE(ABORT, 'versions are append-only'); END;
+CREATE TRIGGER IF NOT EXISTS versions_no_delete BEFORE DELETE ON versions BEGIN SELECT RAISE(ABORT, 'versions are append-only'); END;
 `
 
 // Control characters and the marks that reverse text direction can disguise a name.
-const HIDDEN = /[\p{Cc}\p{Zl}\p{Zp}\u200B\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/gu
+const HIDDEN = /[\p{Cc}\p{Zl}\p{Zp}\u061C\u200B\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/gu
 function line(value, max, what) {
   const clean = typeof value === 'string' ? value.replace(HIDDEN, ' ').replace(/\s+/g, ' ').trim() : ''
   if (!clean) refuse(400, `${what} is missing.`)
@@ -86,6 +89,13 @@ async function verifyPassword(password, stored) {
   const [salt, hash] = stored.split('$').map(part => Buffer.from(part, 'base64'))
   return timingSafeEqual(hash, await scrypt(password, salt, 32, COST))
 }
+// One household or office usually holds a whole /64 of IPv6 addresses, so those count as one.
+function network(ip) {
+  if (!isIPv6(ip) || ip.includes('.')) return ip
+  const [left, right] = ip.split('%')[0].split('::').map(part => part ? part.split(':') : [])
+  const groups = right ? [...left, ...Array(8 - left.length - right.length).fill('0'), ...right] : left
+  return groups.slice(0, 4).map(group => parseInt(group, 16).toString(16)).join(':')
+}
 const NOBODY = await hashPassword(randomBytes(16).toString('hex'))
 const tokenHash = token => createHash('sha256').update(token).digest('hex')
 export const csrfFor = token => createHmac('sha256', token).update('csrf').digest('base64url')
@@ -113,7 +123,10 @@ export function refusal(person, doc, action) {
 
 export function openStore(path, now = Date.now) {
   const db = new DatabaseSync(path, { timeout: 5000 })
-  db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;')
+  // With recursive triggers, INSERT OR REPLACE cannot replace a history entry either.
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA recursive_triggers = ON;')
+  // The lower() of SQLite only knows English letters.
+  db.function('fold', { deterministic: true }, text => text.toLowerCase())
   db.exec(SCHEMA)
   const cache = new Map()
   const sql = text => cache.get(text) ?? cache.set(text, db.prepare(text)).get(text)
@@ -143,7 +156,7 @@ export function openStore(path, now = Date.now) {
 
   // The only way to a document: people who may not see it get the same answer as for one that does not exist.
   function visible(person, id) {
-    const doc = sql(`SELECT d.*, u.name AS author_name FROM documents d JOIN users u ON u.id = d.author WHERE d.id = :id AND
+    const doc = sql(`SELECT d.*, u.name AS author_name, u.active AS author_active FROM documents d JOIN users u ON u.id = d.author WHERE d.id = :id AND
       (:role = 'coordinator' OR (:role = 'author' AND d.author = :person) OR
        (:role = 'reviewer' AND EXISTS (SELECT 1 FROM reviewers r WHERE r.doc = d.id AND r.user = :person)))`)
       .get({ id, role: person.role, person: person.id }) ?? notFound()
@@ -217,7 +230,10 @@ export function openStore(path, now = Date.now) {
   // The attempt is counted before the password is checked, so parallel guesses cannot slip past the limit.
   function countAttempt(email, ip) {
     const since = now() - ATTEMPT_WINDOW_MS
-    const keys = [[`pair ${email} ${ip}`, 5], [`ip ${ip}`, 30], [`email ${email}`, 50]]
+    ip = network(ip)
+    // An address that has not failed yet always gets one attempt, so strangers cannot lock the owner of an account out.
+    const fresh = !sql('SELECT 1 FROM attempts WHERE key = ? AND at > ?').get(`pair ${email} ${ip}`, since)
+    const keys = [[`pair ${email} ${ip}`, 5], [`ip ${ip}`, 30], [`email ${email}`, fresh ? Infinity : 50]]
     transaction(() => {
       sql('DELETE FROM attempts WHERE at <= ?').run(since)
       for (const [key, limit] of keys) {
@@ -320,15 +336,15 @@ export function openStore(path, now = Date.now) {
               AND NOT EXISTS (SELECT 1 FROM events e WHERE e.doc = d.id AND e.n = d.version AND e.who = r.user AND e.kind IN ('accept', 'changes')))
           END AS waiting,
           CASE :role WHEN 'coordinator' THEN d.status = 'submitted' OR (d.status = 'in_review' AND EXISTS (SELECT 1 FROM reviewers r
-              JOIN users u ON u.id = r.user WHERE r.doc = d.id AND u.active = 0))
+              JOIN users u ON u.id = r.user WHERE r.doc = d.id AND u.active = 0)) OR (d.status = 'changes' AND a.active = 0)
             WHEN 'author' THEN d.status = 'changes'
             ELSE d.status = 'in_review' AND NOT EXISTS (SELECT 1 FROM events e WHERE e.doc = d.id AND e.n = d.version AND e.who = :person AND e.kind IN ('accept', 'changes'))
           END AS mine
         FROM documents d JOIN users a ON a.id = d.author
         WHERE (:role = 'coordinator' OR (:role = 'author' AND d.author = :person) OR
           (:role = 'reviewer' AND EXISTS (SELECT 1 FROM reviewers r WHERE r.doc = d.id AND r.user = :person)))
-          AND (:query = '' OR d.tag = :query OR instr(lower(d.title), lower(:query)) OR instr(lower(a.name), lower(:query)))
-        ORDER BY d.status IN ('accepted', 'closed'), mine DESC, d.due IS NULL, d.due, d.id DESC LIMIT ${LIST_LIMIT + 1}`)
+          AND (:query = '' OR d.tag = :query OR instr(fold(d.title), fold(:query)) OR instr(fold(a.name), fold(:query)))
+        ORDER BY d.tag IS :query DESC, d.status IN ('accepted', 'closed'), mine DESC, d.due IS NULL, d.due, d.id DESC LIMIT ${LIST_LIMIT + 1}`)
         .all({ role: person.role, person: person.id, query: String(query).trim().slice(0, 200) })
     },
     byTag(personId, tag) {
@@ -375,8 +391,9 @@ export function openStore(path, now = Date.now) {
         if (after !== doc.version) refuse(409, 'There is already a newer version. Reload the page first.')
         refuseSameFile(person, pdf)
         saveVersion(person, docId, doc.version + 1, pdf)
-        sql('UPDATE documents SET version = ?, status = ?, due = NULL WHERE id = ?')
-          .run(doc.version + 1, doc.reviewers.length ? 'in_review' : 'submitted', docId)
+        // The author's own due date is met. A replaced file does not move the due date of the reviewers.
+        sql('UPDATE documents SET version = ?, status = ?, due = ? WHERE id = ?')
+          .run(doc.version + 1, doc.reviewers.length ? 'in_review' : 'submitted', doc.status === 'changes' ? null : doc.due, docId)
       })
     },
     comment: (personId, docId, text) => change(personId, docId, 'comment', (doc, person) => {

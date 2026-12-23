@@ -42,7 +42,9 @@ test('a document goes from submission through two rounds to acceptance', async t
   const events = w.store.db.prepare('SELECT who, kind, n FROM events WHERE doc = 1 ORDER BY id').all().map(e => `${names[e.who]} ${e.kind} ${e.n}`)
   assert.deepEqual(events, ['ada submitted 1', 'cora assigned 1', 'cora assigned 1', 'cora tag 1', 'cora due 1', 'rex accept 1', 'ria changes 1',
     'ada comment 1', 'ada version 2', 'rex accept 2', 'ria accept 2', 'ria accepted 2'])
-  for (const statement of [`UPDATE events SET text = 'x'`, 'DELETE FROM events']) assert.throws(() => w.store.db.exec(statement), /append-only/)
+  for (const statement of [`UPDATE events SET text = 'x'`, 'DELETE FROM events', `INSERT OR REPLACE INTO events VALUES (1, 1, 1, 1, 'comment', 'x', 1)`,
+    `INSERT OR REPLACE INTO events (doc, n, who, kind, text, at) VALUES (1, 2, ${w.ids.rex}, 'changes', 'x', 1)`,
+    `UPDATE versions SET name = 'x'`, 'DELETE FROM versions']) assert.throws(() => w.store.db.exec(statement), /append-only/, statement)
 })
 
 test('finding by tag, for a tag reader and by address', async t => {
@@ -57,6 +59,8 @@ test('finding by tag, for a tag reader and by address', async t => {
   assert.match((await w.ben.get('/?q=007')).page, /Nothing matches/)
   assert.match((await w.cora.get(`/?q=${encodeURIComponent("' OR 1=1 --")}`)).page, /Nothing matches/)
   assert.match((await w.cora.get('/?q=tWo')).page, /<b>Two<\/b>/)
+  await w.ada.upload('/documents', { title: '\u00d6l und \u00c9cole' }, pdf('3'))
+  assert.match((await w.cora.get(`/?q=${encodeURIComponent('\u00f6l UND \u00e9')}`)).page, /cole<\/b>/)
 })
 
 test('reviewers can be removed, and the review completes without them', async t => {
@@ -75,6 +79,35 @@ test('reviewers can be removed, and the review completes without them', async t 
   ok(await w.cora.post('/documents/2/reviewers', { reviewer: w.ids.rex }))
   ok(await w.cora.post('/documents/2/reviewers/remove', { reviewer: w.ids.rex }))
   assert.equal(w.status(2), 'submitted')
+})
+
+test('the page says what a removal or a closed account means', async t => {
+  const w = await office(t)
+  await w.ada.upload('/documents', { title: 'One' }, pdf('1'))
+  for (const name of ['rex', 'ria']) ok(await w.cora.post('/documents/1/reviewers', { reviewer: w.ids[name] }))
+  const warning = /Removing ria completes the review\. Version 1 then goes back to the author/
+  assert.doesNotMatch((await w.cora.get('/documents/1')).page, /completes the review/)
+  ok(await w.rex.post('/documents/1/decision', { version: 1, verdict: 'changes', note: 'n' }))
+  assert.match((await w.cora.get('/documents/1')).page, warning)
+  ok(await w.cora.post('/documents/1/reviewers/remove', { reviewer: w.ids.ria }))
+  assert.equal(w.status(1), 'changes')
+  assert.doesNotMatch((await w.cora.get('/')).page, /Waiting for you/)
+  ok(await w.cora.post(`/people/${w.ids.ada}/active`, { active: 0 }))
+  assert.match((await w.cora.get('/')).page, /Waiting for you/, 'nobody else can move it on')
+  assert.match((await w.cora.get('/documents/1')).page, /ada<small class="late">Account closed/)
+})
+
+test('a replaced file keeps the due date, and a refused decision keeps its note', async t => {
+  const w = await office(t)
+  await w.ada.upload('/documents', { title: 'One' }, pdf('1'))
+  ok(await w.cora.post('/documents/1/reviewers', { reviewer: w.ids.rex }))
+  ok(await w.cora.post('/documents/1/due', { due: '2099-01-01' }))
+  ok(await w.ada.upload('/documents/1/versions', { after: 1 }, pdf('2')))
+  assert.equal(w.store.document(1, 1).due, '2099-01-01')
+  const late = await w.rex.post('/documents/1/decision', { version: 1, verdict: 'changes', note: 'Long <b>thoughts' })
+  assert.equal(late.status, 409)
+  assert.match(late.page, /<textarea name="note"[^>]*>Long &lt;b&gt;thoughts<\/textarea>/)
+  assert.equal(w.store.document(1, 1).reviews.length, 0)
 })
 
 test('due dates: only real days from today on, and late ones say so', async t => {

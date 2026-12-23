@@ -164,13 +164,15 @@ const event = e => {
   return html`<li class="${e.kind}"><div><b>${e.name ?? 'Setup'}</b> ${what} ${when(e.at)}</div>${more}</li>`
 }
 
-export function document({ csrf, person, doc, today, message }) {
+export function document({ csrf, person, doc, today, message, typed = {} }) {
   const may = action => !refusal(person, doc, action)
   const post = action => html`method="post" action="/documents/${doc.id}/${action}"`
   const finished = doc.status === 'accepted' || doc.status === 'closed'
   const coordinator = person.role === 'coordinator'
   const current = doc.reviews.filter(r => r.n === doc.version)
   const pending = doc.status === 'in_review' ? doc.reviewers.filter(r => !current.some(c => c.who === r.id)) : []
+  // Removing the only reviewer who has not decided completes the review, and that cannot be taken back.
+  const last = pending.length === 1 && current.length > 0 && pending[0]
   const next = {
     submitted: 'The coordinator chooses the reviewers.', in_review: `Waiting for ${pending.map(r => r.name).join(', ')}.`,
     changes: `Waiting for a new version from ${doc.author_name}.`, accepted: `Version ${doc.version} is accepted.`, closed: 'Closed without acceptance.',
@@ -182,7 +184,7 @@ export function document({ csrf, person, doc, today, message }) {
   <div class="sheet head">
     <h1>${doc.title}</h1>
     <p>${badge(doc.status)} <span>${next}</span></p>
-    <dl><div><dt>Author</dt><dd>${doc.author_name}</dd></div><div><dt>Version</dt><dd>${doc.version}</dd></div>
+    <dl><div><dt>Author</dt><dd>${doc.author_name}${!doc.author_active && html`<small class="late">Account closed</small>`}</dd></div><div><dt>Version</dt><dd>${doc.version}</dd></div>
       ${!finished && html`<div><dt>Due</dt><dd>${dueText(doc.due, today)}</dd></div>`}</dl>
   </div>
 </div>
@@ -195,7 +197,7 @@ ${message && html`<p class="message" role="alert">${message}</p>`}
       <fieldset><legend>Version ${doc.version}</legend>
         <label class="choice"><input type="radio" name="verdict" value="accept" required>${TICK}Accept</label>
         <label class="choice"><input type="radio" name="verdict" value="changes">${BACK}Ask for changes</label></fieldset>
-      <label>Note to the author<textarea name="note" rows="5" maxlength="5000" aria-describedby="note-rule"></textarea></label>
+      <label>Note to the author<textarea name="note" rows="5" maxlength="5000" aria-describedby="note-rule">${typed.note}</textarea></label>
       <p id="note-rule" class="quiet">Needed when you ask for changes. A decision cannot be taken back.</p>
       <button class="main">Send decision</button>
     </form></section>`}
@@ -208,6 +210,7 @@ ${message && html`<p class="message" role="alert">${message}</p>`}
     ${doc.reviewers.length > 0 && html`<ul class="reviewers">${doc.reviewers.map(r => html`<li><span>${r.name}${!r.active && html`<small class="late">Account closed</small>`}</span>
       ${doc.status === 'in_review' && current.some(c => c.who === r.id) ? html`<span class="quiet">Has decided</span>`
         : html`<form ${post('reviewers/remove')}>${csrf}<button name="reviewer" value="${r.id}" aria-label="Remove ${r.name}">Remove</button></form>`}</li>`)}</ul>`}
+    ${last && html`<p class="quiet">Removing ${last.name} completes the review. Version ${doc.version} ${current.some(c => c.kind === 'changes') ? 'then goes back to the author for changes' : 'is then accepted'}, and this cannot be undone.</p>`}
     ${doc.candidates.length > 0 ? html`<form ${post('reviewers')} class="stack">${csrf}
       <label>Send to<select name="reviewer" required><option value="">Choose a reviewer</option>${doc.candidates.map(c => html`<option value="${c.id}">${c.name}</option>`)}</select></label>
       <button class="${doc.status === 'submitted' && 'main'}">Add reviewer</button></form>`
@@ -215,8 +218,8 @@ ${message && html`<p class="message" role="alert">${message}</p>`}
   ${coordinator && html`<section class="card"><h2>Office</h2>
     ${may('due') && html`<form ${post('due')} class="inline">${csrf}<label>Due date<input type="date" name="due" value="${doc.due}" min="${today}"></label><button aria-label="Save due date">Save</button></form>`}
     <form ${post('tag')} class="inline">${csrf}<label>Tag on the paper copy<input name="tag" value="${doc.tag}" inputmode="numeric" pattern="[0-9]{1,24}" title="Up to 24 digits" autocomplete="off"></label><button aria-label="Save tag">Save</button></form>
-    ${may('close') && html`<details><summary>Close without acceptance</summary><form ${post('close')} class="stack">${csrf}
-      <label>Reason, visible to the author and the reviewers<textarea name="reason" rows="3" maxlength="5000" required></textarea></label>
+    ${may('close') && html`<details${typed.reason && ' open'}><summary>Close without acceptance</summary><form ${post('close')} class="stack">${csrf}
+      <label>Reason, visible to the author and the reviewers<textarea name="reason" rows="3" maxlength="5000" required>${typed.reason}</textarea></label>
       <p class="quiet">This cannot be undone.</p><button>Close document</button></form></details>`}</section>`}
 </div>
 <div class="read">
@@ -229,7 +232,7 @@ ${message && html`<p class="message" role="alert">${message}</p>`}
   </li>`)}</ol></section>
   <section><h2>History</h2>
     ${may('comment') && html`<form ${post('comments')} class="card stack">${csrf}
-      <label>Comment, visible to everyone on this document<textarea name="text" rows="3" maxlength="5000" required></textarea></label><button>Add comment</button></form>`}
+      <label>Comment, visible to everyone on this document<textarea name="text" rows="3" maxlength="5000" required>${typed.text}</textarea></label><button>Add comment</button></form>`}
     <ol class="history">${doc.events.map(event)}</ol></section>
 </div>
 </div>`
@@ -247,7 +250,9 @@ ${created && html`<div class="card turn" role="status"><h2>Password for ${create
   <label>Email address<input name="email" type="email" maxlength="200" autocomplete="off" required></label>
   <label>Role<select name="role" required><option value="author">Author: submits documents</option><option value="reviewer">Reviewer: decides on documents sent to them</option><option value="coordinator">Coordinator: runs the office, sees everything</option></select></label>
   <button class="main">Create account</button></form></section></div>
-<div class="read"><section><h2>Accounts</h2><ul class="people">${users.map(u => html`<li><div><b>${u.name}</b><small>${u.role}${!u.active && ', account closed'}${u.active && u.temporary ? ', has not signed in yet' : ''}</small><span class="quiet">${u.email}</span></div>
+<div class="read"><section><h2>Accounts</h2>
+  <p class="note">A new password replaces the old one at once and signs the person out. A closed account keeps its documents and can be reopened.</p>
+  <ul class="people">${users.map(u => html`<li><div><b>${u.name}</b><small>${u.role}${!u.active && ', account closed'}${u.active && u.temporary ? ', has not signed in yet' : ''}</small><span class="quiet">${u.email}</span></div>
   ${u.id !== person.id && html`<div class="buttons">
     ${u.active && html`<form method="post" action="/people/${u.id}/password">${csrf}<button aria-label="New password for ${u.name}">New password</button></form>`}
     <form method="post" action="/people/${u.id}/active">${csrf}<button name="active" value="${u.active ? 0 : 1}" aria-label="${u.active ? 'Close' : 'Reopen'} the account of ${u.name}">${u.active ? 'Close' : 'Reopen'}</button></form></div>`}</li>`)}</ul></section>

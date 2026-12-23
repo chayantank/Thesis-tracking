@@ -9,7 +9,9 @@ test('forms need their token and must come from this site', async t => {
   const say = (fields, headers) => w.ada.post('/documents/1/comments', { text: 'forged', ...fields }, headers)
   assert.equal((await say({ csrf: '' })).status, 403)
   assert.equal((await say({ csrf: w.ben.token })).status, 403, 'the token of another session')
+  assert.equal((await say({ csrf: `${w.ada.token.slice(1)}\u00e9` })).status, 403, 'a letter outside ASCII')
   assert.equal((await say({}, { origin: 'https://evil.example' })).status, 403)
+  assert.equal((await say({}, { 'sec-fetch-site': 'cross-site' })).status, 403)
   assert.equal((await say({}, { origin: 'null' })).status, 403)
   assert.equal((await say({}, { origin: w.base.replace(/\d+$/, '1') })).status, 403, 'another port of this machine')
   assert.equal((await client(w.base).post('/sign-in', { email: 'ada@test.example', password: 'x' }, { origin: 'https://evil.example' })).status, 403)
@@ -32,6 +34,24 @@ test('sign-in attempts are limited, also when they arrive together', async t => 
   assert.deepEqual(many.slice(-2), [429, 429], 'one address cannot try many accounts')
   w.setTime(start + 15 * 60_000 + 1)
   assert.equal((await client(w.base).signIn('ada@test.example')).status, 303)
+})
+
+test('an account under attack from many addresses still lets its owner in', async t => {
+  const start = Date.now()
+  const w = await office(t, { time: start, app: { publicUrl: 'http://thesis.example' } })
+  const from = (ip, password = 'wrong') => client(w.base).post('/sign-in', { email: 'ada@test.example', password }, { 'x-forwarded-for': ip })
+  for (let i = 0; i < 50; i++) assert.equal((await from(`203.0.113.${i >> 2}`)).status, 401)
+  assert.equal((await from('203.0.113.0')).status, 429, 'the account has had its 50, so an address that failed has to wait')
+  assert.equal((await from('198.51.100.7')).status, 401)
+  assert.equal((await from('198.51.100.7', 'a long enough test password')).status, 429)
+  assert.equal((await from('198.51.100.8', 'a long enough test password')).status, 303, 'the owner, from an address that has not failed')
+  w.setTime(start + 15 * 60_000 + 1)
+  const statuses = []
+  for (const ip of ['2001:db8:0:1::1', '2001:db8:0:1::2', '2001:db8:0:1:3::4', '2001:db8:0:1:ffff:0:0:1', '2001:0DB8::1:0:0:0:5', '2001:db8:0:1::6', '2001:db8:0:1::7']) {
+    statuses.push((await from(ip)).status)
+  }
+  assert.deepEqual(statuses, [401, 401, 401, 401, 401, 429, 429], 'the addresses of one IPv6 network count together')
+  assert.equal((await from('2001:db8:0:2::1')).status, 401)
 })
 
 test('unknown and known accounts get the same answer', async t => {
@@ -65,9 +85,10 @@ test('behind https the cookie is secure, and unknown host names are refused', as
   const w = await office(t, { app: { publicUrl: 'https://thesis.example' } })
   const set = (await client(w.base).post('/sign-in', { email: 'ada@test.example', password: 'a long enough test password' })).headers.get('set-cookie')
   assert.match(set, /^__Host-thesis=/); assert.match(set, /; Secure/)
-  const status = host => new Promise((done, fail) => http.get(w.base, { headers: { host } }, r => { r.resume(); done(r.statusCode) }).on('error', fail))
+  const status = (host, more) => new Promise((done, fail) => http.get(w.base, { headers: { host, ...more } }, r => { r.resume(); done(r.statusCode) }).on('error', fail))
   assert.equal(await status('thesis.example'), 302)
   assert.equal(await status('evil.example'), 421)
+  assert.equal(await status('evil.example', { 'x-forwarded-host': 'thesis.example' }), 421)
 })
 
 test('what people write is shown as text', async t => {
@@ -126,6 +147,26 @@ test('odd addresses and methods get a plain answer', async t => {
   assert.ok(!/at .*\.js/.test(bad.page), 'no stack trace')
   assert.equal((await w.cora.request('/', { method: 'DELETE' })).status, 405)
   assert.equal((await w.cora.get('/?q[]=1&q[]=2')).status, 200)
+})
+
+test('an upload that outlives its session is refused', async t => {
+  const w = await office(t)
+  const form = new Response(Object.entries({ csrf: w.ada.token, title: 'Late' }).reduce((f, [k, v]) => (f.set(k, v), f), new FormData()))
+  const type = form.headers.get('content-type')
+  const file = `--${type.split('boundary=')[1]}\r\nContent-Disposition: form-data; name="file"; filename="a.pdf"\r\n\r\n${pdf('late').toString('latin1')}\r\n`
+  const body = Buffer.concat([Buffer.from(file, 'latin1'), Buffer.from(await form.arrayBuffer())])
+  const send = async between => {
+    const request = http.request(`${w.base}/documents`, { method: 'POST', headers: { cookie: w.ada.cookie, 'content-type': type, 'content-length': body.length } })
+    const answer = new Promise((done, fail) => request.on('response', r => { r.resume(); done(r.statusCode) }).on('error', fail))
+    request.write(body.subarray(0, 50))
+    await new Promise(done => setTimeout(done, 100))
+    await between()
+    request.end(body.subarray(50))
+    return answer
+  }
+  assert.equal(await send(() => {}), 303)
+  assert.equal(await send(() => client(w.base).request('/sign-out', { method: 'POST', body: new URLSearchParams({ csrf: w.ada.token }), headers: { cookie: w.ada.cookie } })), 401)
+  assert.equal(w.store.list(1).length, 1)
 })
 
 test('one upload at a time per person and four in all', async t => {
