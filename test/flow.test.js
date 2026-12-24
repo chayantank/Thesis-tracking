@@ -95,6 +95,7 @@ test('the page says what a removal or a closed account means', async t => {
   ok(await w.cora.post(`/people/${w.ids.ada}/active`, { active: 0 }))
   assert.match((await w.cora.get('/')).page, /Waiting for you/, 'nobody else can move it on')
   assert.match((await w.cora.get('/documents/1')).page, /ada<small class="late">Account closed/)
+  assert.match((await w.cora.get('/documents/1')).page, /Your turn: the account of ada is closed/)
 })
 
 test('a replaced file keeps the due date, and a refused decision keeps its note', async t => {

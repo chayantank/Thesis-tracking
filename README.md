@@ -2,13 +2,13 @@
 
 Follows a thesis, or any other document, from submission through review to a decision, and keeps a record of who did what and when.
 
-![A document in review: two versions, the mark of each reviewer beside them, the decision form and the history](docs/document.png)
+![A document in review, seen by a reviewer: the three stages with the current one in blue, a yellow block with the decision that is due, the reviewers, and the history under each version](docs/document.png)
 
 - **Authors** submit a PDF and upload the next version when changes are needed.
 - **Reviewers** read the documents sent to them, comment, and accept a version or ask for changes.
 - **Coordinators** create the accounts, choose the reviewers, set due dates and note the tag number of the paper copy.
 
-The list starts with what is waiting for you. A tag reader that types a number and presses Enter in the search field opens the document that belongs to that paper copy.
+The list starts with what is waiting for you. Yellow marks your next step, and every other colour stands for a status that is also written out. A tag reader that types a number and presses Enter in the search field opens the document that belongs to that paper copy.
 
 ## Try it
 
