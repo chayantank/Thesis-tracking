@@ -19,7 +19,7 @@ npm ci
 npm run demo
 ```
 
-Open http://localhost:4412 and choose a person. The people and documents are invented. The demo lives in memory, gets new passwords at each start, and forgets everything when it stops.
+The demo runs on your own computer and prints its address. Open it in a browser and choose a person. The people and documents are invented. The demo lives in memory, gets new passwords at each start, and forgets everything when it stops.
 
 ## Use it
 
